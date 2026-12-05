@@ -53,7 +53,7 @@ public:
 
 	NoGameSub(uint64_t titleID, std::string titleName) {
 		_titleid = titleID;
-		sprintf(_titleidc, "%016lX", titleID);
+		snprintf(_titleidc, sizeof(_titleidc), "%016lX", titleID);
 		_titleName = titleName;
 	}
 
@@ -72,20 +72,20 @@ public:
 			if (keys & HidNpadButton_A) {
 				char path[512] = "";
 				if (_titleid != 0x1234567890ABCDEF) for (size_t i = 0; i < 0x10; i++) {
-					sprintf(path, "sdmc:/SaltySD/plugins/FPSLocker/%016lx.dat", _titleid + i);
+					snprintf(path, sizeof(path), "sdmc:/SaltySD/plugins/FPSLocker/%016lx.dat", _titleid + i);
 					remove(path);
 				}
 				else {
 					struct dirent *entry;
     				DIR *dp;
-					sprintf(path, "sdmc:/SaltySD/plugins/FPSLocker/");
+					snprintf(path, sizeof(path), "sdmc:/SaltySD/plugins/FPSLocker/");
 
 					dp = opendir(path);
 					if (!dp)
 						return true;
 					while ((entry = readdir(dp))) {
 						if (entry -> d_type != DT_DIR && std::string(entry -> d_name).find(".dat") != std::string::npos) {
-							sprintf(path, "sdmc:/SaltySD/plugins/FPSLocker/%s", entry->d_name);
+							snprintf(path, sizeof(path), "sdmc:/SaltySD/plugins/FPSLocker/%s", entry->d_name);
 							remove(path);
 						}
 					}
@@ -103,7 +103,7 @@ public:
 			if (keys & HidNpadButton_A) {
 				char folder[640] = "";
 				if (_titleid != 0x1234567890ABCDEF) {
-					sprintf(folder, "sdmc:/SaltySD/plugins/FPSLocker/patches/%016lx/", _titleid);
+					snprintf(folder, sizeof(folder), "sdmc:/SaltySD/plugins/FPSLocker/patches/%016lx/", _titleid);
 
 					struct dirent *entry;
     				DIR *dp;
@@ -113,7 +113,7 @@ public:
 						return true;
 					while ((entry = readdir(dp))) {
 						if (entry -> d_type != DT_DIR && std::string(entry -> d_name).find(".bin") != std::string::npos) {
-							sprintf(folder, "sdmc:/SaltySD/plugins/FPSLocker/patches/%016lx/%s", _titleid, entry -> d_name);
+							snprintf(folder, sizeof(folder), "sdmc:/SaltySD/plugins/FPSLocker/patches/%016lx/%s", _titleid, entry -> d_name);
 							remove(folder);
 						}
 					}
@@ -125,18 +125,20 @@ public:
     				DIR *dp;
 					DIR *dp2;
 
-					sprintf(folder, "sdmc:/SaltySD/plugins/FPSLocker/patches/");
+					snprintf(folder, sizeof(folder), "sdmc:/SaltySD/plugins/FPSLocker/patches/");
 					dp = opendir(folder);
 					if (!dp)
 						return true;
 					while ((entry = readdir(dp))) {
 						if (entry -> d_type != DT_DIR)
 							continue;
-						sprintf(folder, "sdmc:/SaltySD/plugins/FPSLocker/patches/%s/", entry -> d_name);
+						snprintf(folder, sizeof(folder), "sdmc:/SaltySD/plugins/FPSLocker/patches/%s/", entry -> d_name);
 						dp2 = opendir(folder);
+						if (!dp2)
+							continue;
 						while ((entry2 = readdir(dp2))) {
 							if (entry2 -> d_type != DT_DIR && std::string(entry2 -> d_name).find(".bin") != std::string::npos) {
-								sprintf(folder, "sdmc:/SaltySD/plugins/FPSLocker/patches/%s/%s", entry -> d_name, entry2 -> d_name);
+								snprintf(folder, sizeof(folder), "sdmc:/SaltySD/plugins/FPSLocker/patches/%s/%s", entry -> d_name, entry2 -> d_name);
 								remove(folder);
 							}
 						}
@@ -191,7 +193,7 @@ public:
 
 		if (R_FAILED(rc)) {
 			char error[24] = "";
-			sprintf(error, "Err: 0x%x", rc);
+			snprintf(error, sizeof(error), "Err: 0x%x", rc);
 			auto *clickableListItem2 = new tsl::elm::ListItem2(error);
 			clickableListItem2->setClickListener([](u64 keys) { 
 				if (keys & HidNpadButton_A) {
@@ -215,10 +217,12 @@ public:
 			list->addItem(clickableListItem3);
 			mutexLock(&TitlesAccess);
 			for (size_t i = 0; i < titles.size(); i++) {
-				auto *clickableListItem = new tsl::elm::ListItem2(titles[i].TitleName);
-				clickableListItem->setClickListener([i](u64 keys) { 
+				const uint64_t titleID = titles[i].TitleID;
+				const std::string titleName = titles[i].TitleName;
+				auto *clickableListItem = new tsl::elm::ListItem2(titleName);
+				clickableListItem->setClickListener([titleID, titleName](u64 keys) { 
 					if (keys & HidNpadButton_A) {
-						tsl::changeTo<NoGameSub>(titles[i].TitleID, titles[i].TitleName);
+						tsl::changeTo<NoGameSub>(titleID, titleName);
 						return true;
 					}
 					return false;
@@ -289,20 +293,6 @@ public:
 
 		list->addItem(clickableListItem3);
 
-		auto *clickableListItem4 = new tsl::elm::ToggleListItem(getStringID(Lang::Id_ForceEnglishLanguage), forceEnglishLanguage);
-		clickableListItem4->setClickListener([](u64 keys) { 
-			if (keys & HidNpadButton_A) {
-				setForceEnglishLanguage(!forceEnglishLanguage);
-				tsl::setNextOverlay(overlayName, "");
-				tsl::goBack();
-				return true;
-			}
-			return false;
-		});
-
-		list->addItem(clickableListItem4);
-
-
 		frame->setContent(list);
 
 		return frame;
@@ -356,7 +346,7 @@ public:
 	virtual tsl::elm::Element* createUI() override {
 		// A OverlayFrame is the base element every overlay consists of. This will draw the default Title and Subtitle.
 		// If you need more information in the header or want to change it's look, use a HeaderOverlayFrame.
-		auto frame = new tsl::elm::OverlayFrame("FPSLocker", getStringID(9));
+		auto frame = new tsl::elm::OverlayFrame("FPSLocker", getStringID(Lang::Id_ChangeFPSTarget));
 
 		// A list that can contain sub elements and handles scrolling
 		auto list = new tsl::elm::List();
@@ -578,7 +568,7 @@ public:
 						else if (!(Shared -> FPSlocked)) {
 							(Shared -> FPSlocked) = 60;
 						}
-						else if ((Shared -> FPSlocked) < isOLED ? supportedHandheldRefreshRatesOLED[sizeof(supportedHandheldRefreshRatesOLED)-1] : supportedHandheldRefreshRates[sizeof(supportedHandheldRefreshRates)-1]) {
+						else if ((Shared -> FPSlocked) < (isOLED ? supportedHandheldRefreshRatesOLED[sizeof(supportedHandheldRefreshRatesOLED)-1] : supportedHandheldRefreshRates[sizeof(supportedHandheldRefreshRates)-1])) {
 							(Shared -> FPSlocked) += 5;
 						}
 						if (!oldSalty && displaySync.ds.handheld) {
@@ -743,23 +733,23 @@ public:
 				switch ((Shared -> FPSmode)) {
 					case 0:
 						//This is usually a sign that game doesn't use interval
-						sprintf(FPSMode_c, getStringID(Lang::Id_IntervalMode0));
+						snprintf(FPSMode_c, sizeof(FPSMode_c), getStringID(Lang::Id_IntervalMode0));
 						break;
 					case 1 ... 5:
 						if (std::fmod((double)refreshRate_g, (double)(Shared -> FPSmode)) != 0.0) {
-							sprintf(FPSMode_c, getStringID(Lang::Id_IntervalModeFloatFPS), (Shared -> FPSmode), (double)refreshRate_g / (Shared -> FPSmode));
+							snprintf(FPSMode_c, sizeof(FPSMode_c), getStringID(Lang::Id_IntervalModeFloatFPS), (Shared -> FPSmode), (double)refreshRate_g / (Shared -> FPSmode));
 						}
-						else sprintf(FPSMode_c, getStringID(Lang::Id_IntervalModeIntegerFPS), (Shared -> FPSmode), refreshRate_g / (Shared -> FPSmode));
+						else snprintf(FPSMode_c, sizeof(FPSMode_c), getStringID(Lang::Id_IntervalModeIntegerFPS), (Shared -> FPSmode), refreshRate_g / (Shared -> FPSmode));
 						break;
 					default:
-						sprintf(FPSMode_c, getStringID(Lang::Id_IntervalModeWrong), (Shared -> FPSmode));
+						snprintf(FPSMode_c, sizeof(FPSMode_c), getStringID(Lang::Id_IntervalModeWrong), (Shared -> FPSmode));
 				}
 				if ((entry_mode == ApmPerformanceMode_Normal) ? !(Shared -> FPSlocked) : !(Shared -> FPSlockedDocked)) {
-					sprintf(FPSTarget_c, getStringID(Lang::Id_CustomFPSTargetDisabled));
+					snprintf(FPSTarget_c, sizeof(FPSTarget_c), getStringID(Lang::Id_CustomFPSTargetDisabled));
 				}
-				else sprintf(FPSTarget_c, getStringID(Lang::Id_CustomFPSTarget), (entry_mode == ApmPerformanceMode_Normal) ? (Shared -> FPSlocked) : (Shared -> FPSlockedDocked));
+				else snprintf(FPSTarget_c, sizeof(FPSTarget_c), getStringID(Lang::Id_CustomFPSTarget), (entry_mode == ApmPerformanceMode_Normal) ? (Shared -> FPSlocked) : (Shared -> FPSlockedDocked));
 				uint8_t value = (Shared -> FPS);
-				sprintf(PFPS_c, "%d", value);
+				snprintf(PFPS_c, sizeof(PFPS_c), "%d", value);
 				if (value >= 100) render100Above = true;
 				else render100Above = false;
 				i = 0;
@@ -770,7 +760,7 @@ public:
 
 	// Called once every frame to handle inputs not handled by other UI elements
 	virtual bool handleInput(u64 keysDown, u64 keysHeld, const HidTouchState &touchPos, HidAnalogStickState joyStickPosLeft, HidAnalogStickState joyStickPosRight) override {
-		refreshRate_g = *refreshRate_shared;
+		if (refreshRate_shared) refreshRate_g = *refreshRate_shared;
 		if (!isLite) {
 			smInitialize();
 			if (R_SUCCEEDED(apmInitialize())) {
@@ -779,27 +769,23 @@ public:
 				apmExit();
 				if (mode != entry_mode) {
 					smExit();
-					tsl::goBack();
-					tsl::changeTo<GuiTest>(0, 1, true);
+					tsl::swapTo<GuiTest>(0, 1, true);
 					return true;
 				}
 			}
 			smExit();
 		}
 		if (PluginRunning && (Shared -> pluginActive) && !pluginRanAtBoot) {
-			tsl::goBack();
-			tsl::changeTo<GuiTest>(0, 1, true);
+			tsl::swapTo<GuiTest>(0, 1, true);
 			return true;
 		}
 		if (SaltySD && plugin && closed && !blocked) {
 			blocked = true;
-			tsl::goBack();
-			tsl::changeTo<GuiTest>(0, 1, true);
+			tsl::swapTo<GuiTest>(0, 1, true);
 			return true;
 		}
 		if (keysDown & HidNpadButton_B) {
-			tsl::goBack();
-			tsl::goBack();
+			tsl::goBack(2);
 			return true;
 		}
 		return false;   // Return true here to singal the inputs have been consumed
@@ -835,7 +821,6 @@ public:
 		tsl::hlp::doWithSmSession([]{
 			nsInitialize();
 			ommInitialize();
-			setsysInitialize();
 			SetSysProductModel model;
 			if (R_SUCCEEDED(setsysGetProductModel(&model))) {
 				if (model == SetSysProductModel_Aula) {
@@ -845,21 +830,16 @@ public:
 					isLite = true;
 				}
 			}
-			if (!forceEnglishLanguage) {
+			if (R_SUCCEEDED(setInitialize())) {
 				u64 languageCode = 0;
-				setInitialize();
-				setGetSystemLanguage(&languageCode);
-				setMakeLanguage(languageCode, &language);
+				if (R_SUCCEEDED(setGetSystemLanguage(&languageCode))) setMakeLanguage(languageCode, &language);
 				setExit();
 			}
+			const auto settings = ult::getKeyValuePairsFromSection(
+                ult::ULTRAHAND_CONFIG_INI_PATH, ult::ULTRAHAND_PROJECT_NAME);
+            const auto lang = settings.find(ult::DEFAULT_LANG_STR);
+            initializeFpsLanguage(lang == settings.end() ? "en" : lang->second, ult::BACK, ult::OK);
 
-			
-			tsl::elm::buttons = "\uE0E1  ";
-			tsl::elm::buttons += getTeslaStringID(0);
-			tsl::elm::buttons += "    \uE0E0  ";
-			tsl::elm::buttons += getTeslaStringID(1);
-			
-			fsdevMountSdmc();
 			if (file_exists("sdmc:/SaltySD/flags/displaysync.flag")) {
 				displaySync.ds.handheld = true;
 			}
@@ -901,15 +881,14 @@ public:
 					pminfoGetProgramId(&TID, PID);
 					pminfoExit();
 					BID = getBID();
-					sprintf(patchPath, "sdmc:/SaltySD/plugins/FPSLocker/patches/%016lX/%016lX.bin", TID, BID);
-					sprintf(configPath, "sdmc:/SaltySD/plugins/FPSLocker/patches/%016lX/%016lX.yaml", TID, BID);
-					sprintf(savePath, "sdmc:/SaltySD/plugins/FPSLocker/%016lX.dat", TID);
+					snprintf(patchPath, sizeof(patchPath), "sdmc:/SaltySD/plugins/FPSLocker/patches/%016lX/%016lX.bin", TID, BID);
+					snprintf(configPath, sizeof(configPath), "sdmc:/SaltySD/plugins/FPSLocker/patches/%016lX/%016lX.yaml", TID, BID);
+					snprintf(savePath, sizeof(savePath), "sdmc:/SaltySD/plugins/FPSLocker/%016lX.dat", TID);
 
 					SetBuffers_save = (Shared -> SetBuffers);
 					forceSuspend_save = (Shared -> forceSuspend);
 					PluginRunning = true;
-					threadCreate(&t0, loopThread, NULL, NULL, 0x1000, 0x20, 0);
-					threadStart(&t0);
+					if (R_FAILED(gameMonitor.start(loopThread, 0x2000, 0x20, -2))) PluginRunning = false;
 				}		
 			}
 		
@@ -918,16 +897,14 @@ public:
 	}  // Called at the start to initialize all services necessary for this Overlay
 	
 	virtual void exitServices() override {
-		leventSignal(&threadexit);
-		threadWaitForExit(&t1);
-		threadClose(&t1);
-		threadWaitForExit(&t0);
-		threadClose(&t0);
-		shmemClose(&_sharedmemory);
-		setsysExit();
+		if (gameMonitor.started) leventSignal(&threadexit);
+		atomic_store(&cancel_flag, 1);
+		configDownload.join();
+		titleReader.join();
+		gameMonitor.join();
+		if (SharedMemoryUsed) shmemClose(&_sharedmemory);
 		nsExit();
 		ommExit();
-		fsdevUnmountDevice("sdmc");
 	}  // Callet at the end to clean up all services previously initialized
 
 	virtual void onShow() override {}    // Called before overlay wants to change from invisible to visible state
@@ -940,16 +917,15 @@ public:
 		}
 		else {
 			mutexInit(&TitlesAccess);
-			threadCreate(&t1, TitlesThread, NULL, NULL, 0x1000, 0x10, -2);
-			threadStart(&t1);
+			Result rc = titleReader.start(TitlesThread, 0x4000, 0x10, -2);
 			if (oldSalty || !SaltySD)
-				return initially<NoGame2>(0, 2, true);
-			else return initially<NoGame>(0, 2, true);
+				return initially<NoGame2>(rc, 2, true);
+			else return initially<NoGame>(rc, 2, true);
 		}
 	}
 };
 
 int main(int argc, char **argv) {
-	overlayName += argv[0];
+
 	return tsl::loop<OverlayTest>(argc, argv);
 }

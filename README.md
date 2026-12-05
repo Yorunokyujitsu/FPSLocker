@@ -20,7 +20,9 @@ How to set up everything: [HERE](https://gist.github.com/masagrator/65fcbd5ad092
 
 # Usage
 
-Supported languages: English, German, French, Russian, Brazilian Portuguese, Chinese Simplified, Chinese Traditional.
+Copy the included `config/FPSLocker/lang/` directory to the same path on your SD card. FPSLocker uses the JSON matching the language selected in Ultrahand. The included translations cover English, German, Spanish, French, Italian, Japanese, Korean, Dutch, Portuguese, Russian, Simplified Chinese and Traditional Chinese. Unsupported or unset Ultrahand languages fall back to English.
+
+To customize a supported language, edit its JSON values, select that language in Ultrahand and reopen FPSLocker. Keep the keys and printf placeholders (such as `%d` and `%016lX`) intact. Use UTF-8, `\n` for line breaks and typographic quotation marks inside text. Two messages use ID keys because the bundled Ultrahand parser has limited escape handling. Missing translations fall back to English.
 
 Overlay runs in two modes:<br>
 > When the game is running
@@ -81,7 +83,6 @@ You will have two submenus to choose from:
   - `Delete settings` - as name implies
   - `Delete patches` - it will delete file created by "Convert config to patch file" option
 - `Display settings` - you can read about in previous section.
-- `Force English language` - If you prefer using English, this option will force overlay to use it. It is achieved by self-modifying executable, so after updating overlay to newer release it will be turned off.
 
 # Information about changing refresh rates in handheld mode
 

@@ -64,10 +64,10 @@ NxFpsSharedBlock* Shared = 0;
 uint8_t* refreshRate_shared = 0;
 bool _isDocked = false;
 bool _def = true;
-bool PluginRunning = false;
+std::atomic<bool> PluginRunning{false};
 bool state = false;
-bool closed = false;
-bool check = false;
+std::atomic<bool> closed{false};
+std::atomic<bool> check{false};
 bool SaltySD = false;
 bool bak = false;
 bool plugin = true;
@@ -105,42 +105,39 @@ char lockVersionExpected[40] = "";
 char patchChar[256] = "";
 char patchAppliedChar[64] = "";
 uint8_t* patchApplied_shared = 0;
-Thread t0;
+struct WorkerThread {
+	Thread thread{};
+	bool started = false;
+
+	Result start(void (*entry)(void*), size_t stackSize, int priority, int core) {
+		Result rc = threadCreate(&thread, entry, nullptr, nullptr, stackSize, priority, core);
+		if (R_FAILED(rc)) return rc;
+		rc = threadStart(&thread);
+		if (R_FAILED(rc)) threadClose(&thread);
+		else started = true;
+		return rc;
+	}
+
+	void join() {
+		if (!started) return;
+		threadWaitForExit(&thread);
+		threadClose(&thread);
+		started = false;
+	}
+};
+
+WorkerThread gameMonitor, titleReader, configDownload;
 std::string ZeroSyncMode = "";
 
 bool FileDownloaded = false;
-Thread t1;
-bool downloadingRunning = false;
-Result error_code = UINT32_MAX;
+std::atomic<Result> error_code = UINT32_MAX;
 bool curl_timeout = false;
 uint8_t supportedHandheldRefreshRates[] = {40, 45, 50, 55, 60};
 uint8_t supportedHandheldRefreshRatesOLED[] = {45, 50, 55, 60};
 Mutex TitlesAccess;
 
-volatile const bool forceEnglishLanguage = false;
-std::string overlayName = "sdmc:/switch/.overlays/";
 
 LEvent threadexit = {0};
-
-/// ApplicationControlDataCondition
-typedef struct {
-    u8 type[8];                                                                          ///< Type
-    struct {
-        u8 priority;                                                                     ///< Priority
-        u8 reserved_x1[0x7];                                                             ///< Reserved
-        u16 aoc_index;                                                                   ///< AocIndex
-        u8 reserved_xa[0x6];                                                             ///< Reserved
-    } data[8];
-    u8 count;                                                                            ///< Count
-} NacpApplicationControlDataCondition;
-
-typedef union {
-    NacpLanguageEntry lang[16];                                                          ///< \ref NacpLanguageEntry, use only if TitlesDataFormat == 0
-    struct {
-        u16 buffer_size;
-        u8 buffer[0x2FFE];
-    } compressed_data;                                                                   ///< ///< \ref use only if TitlesDataFormat == 1, uncompressed data matches NacpLanguageEntry[32]
-} NacpLanguageEntryData;
 
 /// ns ApplicationControlProperty
 typedef struct {
@@ -441,8 +438,8 @@ char expected_display_version[0x10] = "";
 
 _Atomic(int) cancel_flag = 0;
 
-curl_off_t data_to_download = 0;
-curl_off_t data_downloaded = 0;
+std::atomic<curl_off_t> data_to_download = 0;
+std::atomic<curl_off_t> data_downloaded = 0;
 
 static int xfer_callback(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
                          curl_off_t ultotal, curl_off_t ulnow) {
@@ -561,9 +558,13 @@ Result nsGetApplicationTitle(AsyncValue *a, NsApplicationControlSource source, c
 }
 
 void sendConfirmation(Result temp_error_code) {
+	static uint64_t last_TID_checked = 0;
+	if (TID == last_TID_checked) return;
 	s32 appContentMetaStatusSize = 0;
-	NsApplicationControlData* appControlData = new NsApplicationControlData;
-	NsApplicationContentMetaStatus* appContentMetaStatus = new NsApplicationContentMetaStatus[2];
+	// This optional report must not abort a completed lookup on a small heap.
+	auto* appControlData = static_cast<NsApplicationControlData*>(calloc(1, sizeof(NsApplicationControlData)));
+	if (!appControlData) return;
+	NsApplicationContentMetaStatus appContentMetaStatus[2]{};
 	char display_version[sizeof(appControlData -> nacp.display_version)] = "";
 	uint32_t version = 0;
 	Result rc = 1;
@@ -576,17 +577,15 @@ void sendConfirmation(Result temp_error_code) {
 	else rc = nsGetApplicationControlData3(NsApplicationControlSource_Storage, TID, appControlData, sizeof(NsApplicationControlData), 0xFF, 0, nullptr);
 
 	if (R_SUCCEEDED(rc)) {
-		strcpy(display_version, appControlData->nacp.display_version);
-		if (R_SUCCEEDED(nsListApplicationContentMetaStatus(TID, 0, appContentMetaStatus, 2, &appContentMetaStatusSize))) {
+		memcpy(display_version, appControlData->nacp.display_version, sizeof(display_version) - 1);
+		if (R_SUCCEEDED(nsListApplicationContentMetaStatus(TID, 0, appContentMetaStatus, 2, &appContentMetaStatusSize)) && appContentMetaStatusSize > 0) {
 			u32 index = 0;
 			if (appContentMetaStatusSize == 2 && appContentMetaStatus[1].meta_type == NcmContentMetaType_Patch) index = 1;
 			version = appContentMetaStatus[index].version / 65536;
 		}
 	}
-	delete appControlData;
-	delete[] appContentMetaStatus;
+	free(appControlData);
 
-	static uint64_t last_TID_checked = 0;
 	if (TID != last_TID_checked) {
 		last_TID_checked = TID;
 		CURL *curl_ga = curl_easy_init();
@@ -599,19 +598,19 @@ void sendConfirmation(Result temp_error_code) {
 			svcQueryMemory(&mem, &pageinfo, (uintptr_t)&file_exists);
 
 			char* display_version_converted = curl_easy_escape(curl_ga, display_version, 0);
-			char* app_version_converted = curl_easy_escape(curl_ga, APP_VERSION, 0);
+			if (!display_version_converted) { curl_easy_cleanup(curl_ga); return; }
 			uint8_t valid = 1;
 			if (temp_error_code == 0x404) valid = 0;
 			else if (temp_error_code == 0x312) valid = 2;
 			else valid = 3;
 			snprintf(link, sizeof(link), m_template, macro_id, TID, BID, version, display_version_converted, valid, *(uint64_t*)(mem.addr + 64), APP_VERSION);
 			curl_free(display_version_converted);
-			curl_free(app_version_converted);
 
 			curl_easy_setopt(curl_ga, CURLOPT_URL, link);
 			curl_easy_setopt(curl_ga, CURLOPT_SSL_VERIFYPEER, 0L);
 			curl_easy_setopt(curl_ga, CURLOPT_SSL_VERIFYHOST, 0L);
 			curl_easy_setopt(curl_ga, CURLOPT_TIMEOUT_MS, 1000);
+			curl_easy_setopt(curl_ga, CURLOPT_BUFFERSIZE, 8192L);
 			curl_easy_perform(curl_ga);
 			curl_easy_cleanup(curl_ga);
 		}
@@ -619,6 +618,89 @@ void sendConfirmation(Result temp_error_code) {
 }
 
 #define timeout_in_seconds 30
+
+// Inspect only the matching table row. A partial or changed README is a lookup failure.
+Result warehouseRowStatus(std::string_view row, uint64_t build) {
+    char tag[24];
+    const auto end = row.find(") |");
+	if (end == row.npos) return 0x1007;
+	const auto entries = row.substr(0, end);
+	const auto comma = entries.rfind(", ");
+	if (comma != entries.npos) {
+		const auto version = entries.substr(comma + 2);
+		if (!version.empty() && version.front() != 'v' && version.size() < sizeof(expected_display_version)) {
+			memcpy(expected_display_version, version.data(), version.size());
+			expected_display_version[version.size()] = 0;
+		}
+	}
+	snprintf(tag, sizeof(tag), "`%016lX` (", build);
+	const auto match = entries.find(tag);
+	if (match != entries.npos) {
+		const auto state = entries.substr(match + strlen(tag));
+		if (state.starts_with("◯")) return 0x1001;
+		if (state.starts_with("❌")) return 0x1006;
+		return 0x1007;
+	}
+	const auto last = entries.rfind(" (");
+	if (last == entries.npos) return 0x1007;
+	const auto state = entries.substr(last + 2);
+	if (state.starts_with("◯")) return 0x1003;
+	if (state.starts_with("❌")) return 0x1004;
+	if (state.starts_with("[")) return 0x1005;
+	return 0x1007;
+}
+
+// Scan the downloaded file with fixed scratch space. Materialize only the
+// matching row, even when its title ID straddles two read buffers.
+Result warehouseStatus(FILE* file, uint64_t title, uint64_t build) {
+    expected_display_version[0] = 0;
+    constexpr std::string_view header = "# FPSLocker Warehouse";
+    char chunk[1024];
+    if (fseek(file, 0, SEEK_SET) || fread(chunk, 1, header.size(), file) != header.size() ||
+        memcmp(chunk, header.data(), header.size())) return 0x1007;
+
+    char tag[20];
+    snprintf(tag, sizeof(tag), "`%016lX`", title);
+    const size_t tagSize = strlen(tag);
+    size_t matched = 0;
+    long start = -1;
+    long pos = static_cast<long>(header.size());
+    size_t count;
+    while ((count = fread(chunk, 1, sizeof(chunk), file)) != 0) {
+        size_t i = 0;
+        for (; i < count; ++i, ++pos) {
+            if (start < 0) {
+                if (chunk[i] == tag[matched]) ++matched;
+                else matched = chunk[i] == tag[0] ? 1 : 0;
+                if (matched == tagSize) start = pos + 1 - static_cast<long>(tagSize);
+            } else if (chunk[i] == '\n') {
+                break;
+            }
+        }
+        if (i < count) break;
+    }
+    if (ferror(file)) return 0x1007;
+    if (start < 0) return 0x1002;
+    const size_t length = static_cast<size_t>(pos - start);
+    // A malformed response with a missing newline must not exhaust the overlay heap.
+    if (length > 32 * 1024 || fseek(file, start, SEEK_SET)) return 0x1007;
+    std::unique_ptr<char, decltype(&free)> row(static_cast<char*>(malloc(length)), &free);
+    if (!row || fread(row.get(), 1, length, file) != length) return 0x1007;
+    return warehouseRowStatus({row.get(), length}, build);
+}
+
+static CURL* createDownloadCurl() {
+    CURL* curl = curl_easy_init();
+    if (!curl) return nullptr;
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0");
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xfer_callback);
+    curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 8192L);
+    return curl;
+}
 
 Result downloadPatchImpl(const char* source, const char* suffix) {
 
@@ -631,7 +713,8 @@ Result downloadPatchImpl(const char* source, const char* suffix) {
 	uint64_t timeoutTick = startTick + (timeout_in_seconds * systemtickfrequency);
 	long msPeriod = (timeoutTick - svcGetSystemTick()) / (systemtickfrequency / 1000);
 
-	CURL *curl = curl_easy_init();
+	CURL *curl = createDownloadCurl();
+    if (!curl) return 0x21B;
 
     if (curl) {
 
@@ -646,9 +729,6 @@ Result downloadPatchImpl(const char* source, const char* suffix) {
 		FILE* fp = fopen(file_path, "wb+");
 		if (!fp) {
 			curl_easy_cleanup(curl);
-			curl_global_cleanup();
-			socketExit();
-			smExit();
 			return 0x101;
 		}
 
@@ -656,17 +736,8 @@ Result downloadPatchImpl(const char* source, const char* suffix) {
 
 		snprintf(download_path, sizeof(download_path), "%sSaltySD/plugins/FPSLocker/patches/%016lX/%016lX.yaml%s", source, TID, BID, suffix);
         curl_easy_setopt(curl, CURLOPT_URL, download_path);
-        curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0");
-        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-        curl_easy_setopt(curl, CURLOPT_NOBODY, 0L);
-        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, NULL);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
-		curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xfer_callback);
-		//curl_easy_setopt(curl, CURLOPT_VERBOSE, 1L);
-		//curl_easy_setopt(curl, CURLOPT_STDERR, logfileerr);
+        curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
 		msPeriod = (timeoutTick - svcGetSystemTick()) / (systemtickfrequency / 1000);
 		curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, msPeriod);
 
@@ -693,53 +764,57 @@ Result downloadPatchImpl(const char* source, const char* suffix) {
 		}
 
 		if (!temp_error_code) {
-			fp = fopen(file_path, "rb");
-			fseek(fp, 0, SEEK_END);
-			size_t filesize1 = ftell(fp);
-			fseek(fp, 0, SEEK_SET);
-			char* buffer1 = (char*)calloc(1, filesize1 + 1);
-			fread(buffer1, 1, filesize1, fp);
-			fclose(fp);
-			fp = fopen(configPath, "rb");
-			if (fp) {
-				fseek(fp, 0, SEEK_END);
-				size_t filesize2 = ftell(fp);
-				fseek(fp, 0, SEEK_SET);
-				if (filesize2 != filesize1) {
-					fclose(fp);
-					free(buffer1);
-					FileDownloaded = true;
-				}
-				else {
-					char* buffer2 = (char*)calloc(1, filesize2 + 1);
-					fread(buffer2, 1, filesize2, fp);
-					fclose(fp);
-					if (memcmp(buffer1, buffer2, filesize1)) {
-						FileDownloaded = true;
+            fp = fopen(file_path, "rb");
+            if (!fp) { curl_easy_cleanup(curl); return 0x101; }
+            char chunk[1024], previous[1024];
+            FILE* existing = fopen(configPath, "rb");
+            bool same = existing != nullptr;
+            size_t length = 0, n;
+            while ((n = fread(chunk, 1, sizeof(chunk), fp)) != 0) {
+                length += n;
+                if (length > sizeof(LOCK::configBuffer) - 2) break;
+                if (same && (fread(previous, 1, n, existing) != n || memcmp(chunk, previous, n))) same = false;
+            }
+            const bool validSize = !ferror(fp) && length > 0 && length <= sizeof(LOCK::configBuffer) - 2 && feof(fp);
+            if (same) same = fgetc(existing) == EOF && !ferror(existing);
+            if (existing) fclose(existing);
+            fclose(fp);
+            if (!validSize) { remove(file_path); curl_easy_cleanup(curl); return 0x101; }
+            if (same) { remove(file_path); curl_easy_cleanup(curl); return 0x104; }
+
+            // Stage only the actual file size, preserving the current parsed config
+            // if an SD read or rename fails. Release it before YAML parsing.
+            std::unique_ptr<char, decltype(&free)> contents(static_cast<char*>(malloc(length)), &free);
+            if (!contents) { remove(file_path); curl_easy_cleanup(curl); return 0x21B; }
+            fp = fopen(file_path, "rb");
+            if (!fp) { remove(file_path); curl_easy_cleanup(curl); return 0x101; }
+            const bool readOk = fread(contents.get(), 1, length, fp) == length && !ferror(fp) && fgetc(fp) == EOF && !ferror(fp);
+            fclose(fp);
+            if (!readOk) { remove(file_path); curl_easy_cleanup(curl); return 0x101; }
+
+			{
+				// FAT backends may reject renaming over an existing file.
+				if (rename(file_path, configPath) != 0) {
+					const std::string backup = std::string(configPath) + ".bak";
+					if (!file_exists(configPath) || file_exists(backup.c_str()) || rename(configPath, backup.c_str()) != 0) {
+						if (curl) curl_easy_cleanup(curl);
+						return 0x101;
 					}
-					else {
-						temp_error_code = 0x104;
-						remove(file_path);
+					if (rename(file_path, configPath) != 0) {
+						rename(backup.c_str(), configPath);
+						if (curl) curl_easy_cleanup(curl);
+						return 0x101;
 					}
-					free(buffer1);
-					free(buffer2);
+					remove(backup.c_str());
 				}
-			}
-			else {
-				free(buffer1);
 				FileDownloaded = true;
-			}
-			if (!temp_error_code) {
-				remove(configPath);
-				rename(file_path, configPath);
-				FILE* config = fopen(configPath, "r");
-				memset(&LOCK::configBuffer, 0, sizeof(LOCK::configBuffer));
-				size_t config_length = fread(&LOCK::configBuffer, 1, 32768, config);
-				fclose(config);
-				LOCK::parseConfigBuffer(config_length);
+				memcpy(LOCK::configBuffer, contents.get(), length);
+                contents.reset();
+                LOCK::parseConfigBuffer(length);
 				size_t root_id = LOCK::tree.root_id();
 				if (LOCK::tree.is_map(root_id) && LOCK::tree.find_child(root_id, "Addons") != c4::yml::NONE && !LOCK::tree["Addons"].is_keyval() && LOCK::tree["Addons"].num_children() > 0) {
-					for (size_t i = 0; i < LOCK::tree["Addons"].num_children(); i++) {
+					curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 0L);
+                    for (size_t i = 0; i < LOCK::tree["Addons"].num_children(); i++) {
 						std::string temp = "";
 						LOCK::tree["Addons"][i] >> temp;
 						std::string dpath = source + temp;
@@ -766,6 +841,7 @@ Result downloadPatchImpl(const char* source, const char* suffix) {
 		}
 		else if (temp_error_code == 0x404) {
 			error_code = 0x404;
+            curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 0L);
 			std::string readme_path = source;
 			readme_path += "README.md";
 			readme_path += suffix;
@@ -775,9 +851,6 @@ Result downloadPatchImpl(const char* source, const char* suffix) {
 			fp = fopen("sdmc:/SaltySD/plugins/FPSLocker/patches/README.md", "wb+");
 			if (!fp) {
 				curl_easy_cleanup(curl);
-				curl_global_cleanup();
-				socketExit();
-				smExit();
 				return 0x101;
 			}
 			curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
@@ -794,75 +867,20 @@ Result downloadPatchImpl(const char* source, const char* suffix) {
 					curl_easy_cleanup(curl);
 					return 0x406;
 				}
-				size_t filesize = ftell(fp);
-				fseek(fp, 0, SEEK_SET);
-				char* buffer = (char*)calloc(1, filesize + 1);
-				fread(buffer, 1, filesize, fp);
-				char findText_char[] = "# FPSLocker Warehouse";
-				char BID_search[] = "`1234567890ABCDEF` (◯";
-				if (!strncmp(buffer, findText_char, strlen(findText_char))) {
-					snprintf(BID_search, sizeof(BID_search), "`%016lX`", TID);
-					auto start = std::search(&buffer[0], &buffer[filesize], &BID_search[0], &BID_search[strlen(BID_search)]);
-					if (start == &buffer[filesize]) {
-						temp_error_code = 0x1002;
-					}
-					else {
-						strcpy(BID_search, ") |");
-						auto end = std::search(start, &buffer[filesize], &BID_search[0], &BID_search[3]);
-						for (int i = -1; i >= -16; i--) {
-							if (end[i] == ',' && end[i+1] == ' ' && end[i+2] != 'v') {
-								size_t offset = 0;
-								for (int x = i+2; x <= i+18; x++) {
-									if (end[x] == ')') {
-										expected_display_version[offset] = 0;
-										break;
-									}
-									expected_display_version[offset++] = end[x];
-								}
-								break;
-							}
-						}
-						snprintf(BID_search, sizeof(BID_search), "`%016lX` (◯", BID);
-						if (std::search(start, end, &BID_search[0], &BID_search[strlen(BID_search)]) != end) {
-							temp_error_code = 0x1001;
-						}
-						else {
-							snprintf(BID_search, sizeof(BID_search), "`%016lX` (", BID);
-							if (std::search(start, end, &BID_search[0], &BID_search[strlen(BID_search)]) == end) {
-								strcpy(BID_search, " (");
-								auto found = std::find_end(start, end, &BID_search[0], &BID_search[2]);
-								found += 2;
-								if (strncmp("◯", found, strlen("◯")) == 0) {
-									temp_error_code = 0x1003;
-								}
-								else if (strncmp("❌", found, strlen("❌")) == 0) {
-									temp_error_code = 0x1004;
-								}
-								else if (strncmp("[", found, strlen("[")) == 0) {
-									temp_error_code = 0x1005;
-								}
-							}
-							else {
-								snprintf(BID_search, sizeof(BID_search), "`%016lX` (❌", BID);
-								if (std::search(start, end, &BID_search[0], &BID_search[strlen(BID_search)]) != end) {
-									temp_error_code = 0x1006;
-								}						
-							}	
-						}
-					}
-				}
-				else temp_error_code = 0x1007;
-				free(buffer);
+				curl_easy_cleanup(curl);
+                curl = nullptr;
+                temp_error_code = warehouseStatus(fp, TID, BID);
 			}
 			else if (res == CURLE_OPERATION_TIMEDOUT) {
 				temp_error_code = 0x405;
 			}
-			else temp_error_code = 0x406;
+			else if (res == CURLE_OUT_OF_MEMORY) temp_error_code = 0x21B;
+            else temp_error_code = 0x406;
 			fclose(fp);
 			remove("sdmc:/SaltySD/plugins/FPSLocker/patches/README.md");
 		}
 
-        curl_easy_cleanup(curl);
+        if (curl) curl_easy_cleanup(curl);
     }
 
 	return temp_error_code;
@@ -889,15 +907,17 @@ void downloadPatch(void*) {
         .tcp_tx_buf_max_size = 0x4000,
         .tcp_rx_buf_max_size = 0x20000,
 
-        .udp_tx_buf_size = 0,
-        .udp_rx_buf_size = 0,
+        .udp_tx_buf_size = 512,
+        .udp_rx_buf_size = 512,
 
         .sb_efficiency = 1,
 		.bsd_service_type = BsdServiceType_Auto
     };
 
-	smInitialize();
-	nifmInitialize(NifmServiceType_System);
+	Result init = smInitialize();
+	if (R_FAILED(init)) { error_code = init; return; }
+	init = nifmInitialize(NifmServiceType_User);
+	if (R_FAILED(init)) { smExit(); error_code = init; return; }
 	u32 dummy = 0;
 	NifmInternetConnectionType NifmConnectionType = (NifmInternetConnectionType)-1;
 	NifmInternetConnectionStatus NifmConnectionStatus = (NifmInternetConnectionStatus)-1;
@@ -908,15 +928,21 @@ void downloadPatch(void*) {
 		return;
 	}
 	nifmExit();
-	socketInitialize(&socketInitConfig);
-
-    curl_global_init(CURL_GLOBAL_DEFAULT);
+	init = socketInitialize(&socketInitConfig);
+	if (R_FAILED(init)) { smExit(); error_code = init; return; }
+	CURLcode curlInit = curl_global_init(CURL_GLOBAL_DEFAULT);
+	if (curlInit != CURLE_OK) {
+		socketExit();
+		smExit();
+		error_code = 0x200 + curlInit;
+		return;
+	}
 
 	Result last_error_code = UINT32_MAX;
 	Result last_bad_error_code = 0x316;
 	bool exitImmediately = false;
 	for (size_t i = 0; i < sources.size(); i++) {
-		Result rc = downloadPatchImpl(sources[i].first, sources[i].second);
+        Result rc = downloadPatchImpl(sources[i].first, sources[i].second);
 		if (atomic_load(&cancel_flag)) {
 			last_error_code = 0x312;
 			exitImmediately = true;
@@ -925,8 +951,8 @@ void downloadPatch(void*) {
 		updateErrorcode(rc, &last_error_code, &last_bad_error_code);
 		if (R_SUCCEEDED(rc)) break;
 	}
-	if (!exitImmediately) sendConfirmation(last_error_code);
 	if (last_error_code == UINT32_MAX) last_error_code = last_bad_error_code;
+	if (!exitImmediately && last_error_code != 0x21B && !atomic_load(&cancel_flag)) sendConfirmation(last_error_code);
     curl_global_cleanup();
 	socketExit();
 	smExit();
@@ -935,8 +961,10 @@ void downloadPatch(void*) {
 }
 
 void loopThread(void*) {
+	const u64 originalPid = PID;
 	do {
-		if (R_FAILED(pmdmntGetApplicationProcessId(&PID))) break;
+		u64 currentPid = 0;
+		if (R_FAILED(pmdmntGetApplicationProcessId(&currentPid)) || currentPid != originalPid) break;
 	} while(!leventWait(&threadexit, 1'000'000'000));
 	PluginRunning = false;
 	check = false;
@@ -979,20 +1007,22 @@ bool LoadSharedMemory() {
 	if (SaltySD_Connect())
 		return false;
 
-	SaltySD_GetSharedMemoryHandle(&remoteSharedMemory);
+	Result rc = SaltySD_GetSharedMemoryHandle(&remoteSharedMemory);
 	SaltySD_Term();
+	if (R_FAILED(rc)) return false;
 
 	shmemLoadRemote(&_sharedmemory, remoteSharedMemory, 0x1000, Perm_Rw);
 	if (!shmemMap(&_sharedmemory)) {
 		SharedMemoryUsed = true;
 		return true;
 	}
+	shmemClose(&_sharedmemory);
 	return false;
 }
 
 ptrdiff_t searchSharedMemoryBlock(uintptr_t base) {
 	ptrdiff_t search_offset = 0;
-	while(search_offset < 0x1000) {
+	while (search_offset + sizeof(NxFpsSharedBlock) <= 0x1000) {
 		uint32_t* MAGIC_shared = (uint32_t*)(base + search_offset);
 		if (*MAGIC_shared == 0x465053) {
 			return search_offset;
@@ -1172,22 +1202,6 @@ Result getTitles(int32_t count)
 
 void TitlesThread(void*) {
 	getTitles(32);
-}
-
-void setForceEnglishLanguage(bool set) {
-	uintptr_t ptr_func = (uintptr_t)&TitlesThread;
-	MemoryInfo mem = {0};
-	u32 pageinfo = 0;
-	svcQueryMemory(&mem, &pageinfo, ptr_func);
-	bool* ptrBool = (bool*)&forceEnglishLanguage;
-	uintptr_t ptrBool_integer = (uintptr_t)ptrBool;
-	ptrdiff_t ptrBool_offset = ptrBool_integer - mem.addr;
-	FILE* file = fopen(overlayName.c_str(), "rb+");
-	if (file) {
-		fseek(file, ptrBool_offset, 0);
-		fwrite(&set, 1, 1, file);
-		fclose(file);
-	}
 }
 
 bool saveSettings() {

@@ -1,3 +1,6 @@
+#pragma once
+#include <string>
+
 extern SetLanguage language;
 
 namespace Lang {
@@ -181,7 +184,6 @@ namespace Lang {
         Id_DisplaySettingsWarning,
         Id_Decline,
         Id_Accept,
-        Id_ForceEnglishLanguage,
         Id_DockedDisplaySync,
         Id_HandheldOnly,
         Id_60HzInHOMEMenu,
@@ -191,5 +193,5 @@ namespace Lang {
 }
 
 const char* getStringID(std::size_t id);
-const char* getTeslaStringID(std::size_t id);
+void initializeFpsLanguage(std::string locale, std::string& back, std::string& ok);
 uint8_t getNacpLanguage();
