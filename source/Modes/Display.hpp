@@ -59,7 +59,12 @@ public:
 				tick = svcGetSystemTick();
 				return false;
 			}
-			if ((svcGetSystemTick() - tick) > ((systemtickfrequency / *refreshRate_shared) * 2)) {
+			const uint8_t currentRate = refreshRate_shared ? *refreshRate_shared : 0;
+			if (!currentRate) {
+				tick = svcGetSystemTick();
+				return false;
+			}
+			if ((svcGetSystemTick() - tick) > ((systemtickfrequency / currentRate) * 2)) {
 				block = true;
 			}
 			else tick = svcGetSystemTick();
@@ -73,7 +78,8 @@ class DockedManualGui;
 class DockedWizardGui : public tsl::Gui {
 public:
 	uint64_t tick;
-    size_t i;
+	size_t i;
+	u64 keyCheck = HidNpadButton_ZL;
 	std::string Docked_c = getStringID(Lang::Id_ThisMenuWillGoThroughTo55Hz);
 	char PressButton[128] = "";
 	DockedModeRefreshRateAllowed rr;
@@ -152,9 +158,8 @@ public:
 		}
 		if (check && PluginRunning && (Shared -> pluginActive)) {
 				snprintf(PressButton, sizeof(PressButton), getStringID(Lang::Id_CloseGameFirst));
-				return true;			
+				return true;
 		}
-		static u64 keyCheck = HidNpadButton_ZL;
 		if ((keysHeld & HidNpadButton_X) && !tick) {
 			tick = svcGetSystemTick();
 			if (R_SUCCEEDED(SaltySD_Connect())) {
@@ -165,7 +170,7 @@ public:
 				SaltySD_SetDisplayRefreshRate(40);
 				svcSleepThread(100'000);
 				SaltySD_Term();
-				snprintf(PressButton, sizeof(PressButton), getStringID(Lang::Id_PressZlToConfirm));
+				snprintf(PressButton, sizeof(PressButton), getStringID(Lang::Id_PressZlToConfirm), 40);
 			}
 			return true;
 		}
@@ -179,8 +184,7 @@ public:
 				}
 				SaveDockedModeAllowedSave(rr, as, height == 720);
 
-				tsl::goBack();
-				tsl::changeTo<DockedManualGui>(highestRefreshRate);
+				tsl::swapTo<DockedManualGui>(uint8_t(highestRefreshRate));
 				return true;
 			}
 			if (svcGetSystemTick() - tick < (15 * systemtickfrequency)) {
@@ -238,7 +242,8 @@ public:
 class DockedOverWizardGui : public tsl::Gui {
 public:
 	uint64_t tick;
-    size_t i;
+	size_t i;
+	u64 keyCheck = HidNpadButton_ZL;
 	char Docked_c[768];
 
 	char PressButton[128];
@@ -333,7 +338,6 @@ public:
 			snprintf(PressButton, sizeof(PressButton), getStringID(Lang::Id_CloseGameFirst));
 			return true;
 		}
-		static u64 keyCheck = HidNpadButton_ZL;
 		if ((keysHeld & HidNpadButton_X) && !tick) {
 			tick = svcGetSystemTick();
 			if (R_SUCCEEDED(SaltySD_Connect())) {
@@ -349,7 +353,7 @@ public:
 			return true;
 		}
 		if (tick) {
-			if (DockedModeRefreshRateAllowedValues[i] > m_maxRefreshRate) {
+			if (i >= sizeof(DockedModeRefreshRateAllowedValues) || DockedModeRefreshRateAllowedValues[i] > m_maxRefreshRate) {
 				if (R_SUCCEEDED(SaltySD_Connect())) {
 					SaltySD_SetAllowedDockedRefreshRates(rr, height == 720);
 					remove("sdmc:/SaltySD/test.flag");
@@ -359,14 +363,18 @@ public:
 					SaltySD_Term();
 				}
 				SaveDockedModeAllowedSave(rr, as, height == 720);
-				tsl::goBack();
-				tsl::changeTo<DockedManualGui>(m_maxRefreshRate);
+				tsl::swapTo<DockedManualGui>(uint8_t(m_maxRefreshRate));
 				return true;
 			}
 			if (svcGetSystemTick() - tick < (delay_s * systemtickfrequency)) {
 				if (keysHeld & keyCheck) {
 					rr[i] = true;
 					i++;
+					if (i >= sizeof(DockedModeRefreshRateAllowedValues) ||
+						DockedModeRefreshRateAllowedValues[i] > m_maxRefreshRate) {
+						tick = svcGetSystemTick();
+						return true; // Commit and exit on the next frame.
+					}
 					if (R_SUCCEEDED(SaltySD_Connect())) {
 						Result rc = SaltySD_SetDisplayRefreshRate(DockedModeRefreshRateAllowedValues[i]);
 						svcSleepThread(100'000);
@@ -375,6 +383,9 @@ public:
 								rr[i] = false;
 								i++;
 								tick = svcGetSystemTick();
+								if (i >= sizeof(DockedModeRefreshRateAllowedValues) ||
+									DockedModeRefreshRateAllowedValues[i] > m_maxRefreshRate)
+									break;
 								svcSleepThread(100'000);
 								if (R_SUCCEEDED(SaltySD_SetDisplayRefreshRate(DockedModeRefreshRateAllowedValues[i])))
 									break;
@@ -403,6 +414,11 @@ public:
 			else {
 				rr[i] = false;
 				i++;
+				if (i >= sizeof(DockedModeRefreshRateAllowedValues) ||
+					DockedModeRefreshRateAllowedValues[i] > m_maxRefreshRate) {
+					tick = svcGetSystemTick();
+					return true;
+				}
 				if (i % 1 == 0) {
 					keyCheck = HidNpadButton_X;
 					snprintf(PressButton, sizeof(PressButton), getStringID(Lang::Id_PressXToConfirm), DockedModeRefreshRateAllowedValues[i]);
@@ -492,6 +508,7 @@ public:
 			s32 height_now = height;
 			ommGetDefaultDisplayResolution(&width, &height_now);
 			if (mode != ApmPerformanceMode_Boost || height != height_now) {
+				smExit();
 				tsl::goBack();
 				return true;
 			}
@@ -589,6 +606,7 @@ public:
 			apmGetPerformanceMode(&mode);
 			apmExit();
 			if (mode != ApmPerformanceMode_Boost) {
+				smExit();
 				tsl::goBack();
 				return true;
 			}
@@ -605,7 +623,7 @@ private:
 	DockedAdditionalSettings as;
 	uint8_t highestRefreshRate;
 	uint8_t linkRate;
-	uint8_t laneCount;
+	uint8_t laneCount = 0;
 	ApmPerformanceMode mode = ApmPerformanceMode_Invalid;
 	bool block = false;
 	s32 height = 0;
@@ -620,19 +638,19 @@ public:
 		highestRefreshRate = 60;
 		linkRate = 10;
 		getDockedHighestRefreshRate(&highestRefreshRate, &linkRate, &laneCount);
-		char linkMode[5] = "HBR";
-		if (linkRate == 30) strcpy(linkMode, "HBR3");
-		else if (linkRate == 20) strcpy(linkMode, "HBR2");
-		else if (linkRate == 6) strcpy(linkMode, "RBR");
-		else if (linkRate != 10) strcpy(linkMode, getStringID(Lang::Id_NoData));
-		snprintf(Docked_c, sizeof(Docked_c), getStringID(Lang::Id_MaxRefreshRateAvailable), highestRefreshRate, linkMode, crc32);
+		std::string linkMode = "HBR";
+		if (linkRate == 30) linkMode = "HBR3";
+		else if (linkRate == 20) linkMode = "HBR2";
+		else if (linkRate == 6) linkMode = "RBR";
+		else if (linkRate != 10) linkMode = getStringID(Lang::Id_NoData);
+		snprintf(Docked_c, sizeof(Docked_c), getStringID(Lang::Id_MaxRefreshRateAvailable), highestRefreshRate, linkMode.c_str(), crc32);
 		tsl::hlp::doWithSmSession([this]{
 			if (R_SUCCEEDED(apmInitialize())) {
 				mode = ApmPerformanceMode_Invalid;
 				apmGetPerformanceMode(&mode);
 				if (mode != ApmPerformanceMode_Boost) {
 					block = true;
-					strcpy(Docked_c, getStringID(Lang::Id_YouAreInDockedMode));
+					snprintf(Docked_c, sizeof(Docked_c), "%s", getStringID(Lang::Id_YouAreInDockedMode));
 				}
 				apmExit();
 			}
@@ -650,10 +668,12 @@ public:
 
 			const u32 fontsize = 20;
 			renderer->drawString(Docked_c, false, x, y+fontsize, fontsize, renderer->a(0xFFFF));
-			const char* start = strchr(Docked_c, '\n') + 1;
-			const char* end = strchr(start, '\n');
-			std::string second_line(start, end - start);
-			auto string_width = renderer->drawString(second_line.c_str(), false, x, y+fontsize, fontsize, renderer->a(0x0000)).first;
+			const char* firstBreak = strchr(Docked_c, '\n');
+			const char* start = firstBreak ? firstBreak + 1 : nullptr;
+			const char* end = start ? strchr(start, '\n') : nullptr;
+			const std::string second_line = start ? std::string(start, end ? (end - start) : strlen(start)) : std::string();
+			const auto string_width = second_line.empty() ? 0 :
+				renderer->drawString(second_line.c_str(), false, x, y+fontsize, fontsize, renderer->a(0x0000)).first;
 			if (!block) {
 				if (laneCount == 2 || laneCount == 4) {
 					if ((linkRate * laneCount) < 40) renderer->drawString("\uE14C", false, x+(fontsize/2)+string_width, y+(fontsize*2), fontsize, renderer->a(0xF00F));
@@ -742,8 +762,7 @@ public:
 			s32 height_impl = 0;
 			if (R_SUCCEEDED(ommGetDefaultDisplayResolution(&width, &height_impl))) {
 				if (height != height_impl) {
-					tsl::goBack();
-					tsl::changeTo<DockedGui>();
+					tsl::swapTo<DockedGui>();
 					return true;
 				}
 			}
@@ -753,8 +772,8 @@ public:
 				apmGetPerformanceMode(&mode);
 				apmExit();
 				if (mode != ApmPerformanceMode_Boost) {
-					tsl::goBack();
-					tsl::changeTo<DockedGui>();
+					smExit();
+					tsl::swapTo<DockedGui>();
 					return true;
 				}
 			}
@@ -766,6 +785,7 @@ public:
 };
 
 class DockedRefreshRateChangeGui : public tsl::Gui {
+	bool selectionMade = false;
 public:
 	DockedModeRefreshRateAllowed rr;
 	DockedAdditionalSettings as;
@@ -806,7 +826,7 @@ public:
 							if (Shared) Shared->displaySync.ds.docked = refreshRate_g != 0;
 						}
 					}
-					tsl::goBack();
+					selectionMade = true;
 					return true;
 				}
 				return false;
@@ -822,6 +842,10 @@ public:
 
 	// Called once every frame to handle inputs not handled by other UI elements
 	virtual bool handleInput(u64 keysDown, u64 keysHeld, const HidTouchState &touchPos, HidAnalogStickState joyStickPosLeft, HidAnalogStickState joyStickPosRight) override {
+		if (selectionMade) {
+			tsl::goBack();
+			return true;
+		}
 		smInitialize();
 		if (R_SUCCEEDED(apmInitialize())) {
 			ApmPerformanceMode mode = ApmPerformanceMode_Invalid;
@@ -845,6 +869,7 @@ private:
 	ApmPerformanceMode entry_mode = ApmPerformanceMode_Invalid;
 	bool isPossiblyRetroRemake = false;
 	bool RetroRemakeMode = false;
+	bool refreshDisplayGuiPending = false;
 	uint8_t highestRefreshRate = 60;
 public:
     DisplayGui() {
@@ -962,8 +987,7 @@ public:
 						displaySync.ds.handheld = !displaySync.ds.handheld;
 					}
 					if (entry_mode == ApmPerformanceMode_Normal) {
-						tsl::goBack();
-						tsl::changeTo<DisplayGui>();
+						refreshDisplayGuiPending = true;
 					}
 					return true;
 				}
@@ -985,14 +1009,14 @@ public:
 							if (R_SUCCEEDED(rc) && Shared) {
 								if (!displaySync.ds.docked == true && (Shared -> FPSlockedDocked) < 40) {
 									if (entry_mode == ApmPerformanceMode_Boost) SaltySD_SetDisplayRefreshRate(60);
-									displaySync.ds.docked = false;
+									Shared->displaySync.ds.docked = false;
 								}
 								else if (!displaySync.ds.docked) {
 									if (entry_mode == ApmPerformanceMode_Boost) SaltySD_SetDisplayRefreshRate((Shared -> FPSlockedDocked));
-									displaySync.ds.docked = (Shared -> FPSlockedDocked) > 0;
+									Shared->displaySync.ds.docked = (Shared -> FPSlockedDocked) > 0;
 								}
 								else {
-									displaySync.ds.docked = false;
+									Shared->displaySync.ds.docked = false;
 								}
 							}
 							else if (!displaySync.ds.docked == true && (R_FAILED(rc) || !PluginRunning)) {
@@ -1002,8 +1026,7 @@ public:
 							displaySync.ds.docked = !displaySync.ds.docked;
 						}
 					if (entry_mode == ApmPerformanceMode_Boost) {
-						tsl::goBack();
-						tsl::changeTo<DisplayGui>();
+						refreshDisplayGuiPending = true;
 					}
 						return true;
 					}
@@ -1073,12 +1096,17 @@ public:
     }
 
 	virtual void update() override {
-		refreshRate_g = *refreshRate_shared;
+		if (refreshRate_shared) refreshRate_g = *refreshRate_shared;
 		snprintf(refreshRate_c, sizeof(refreshRate_c), getStringID(Lang::Id_DisplayRefreshRate), refreshRate_g);
 	}
 
 	// Called once every frame to handle inputs not handled by other UI elements
 	virtual bool handleInput(u64 keysDown, u64 keysHeld, const HidTouchState &touchPos, HidAnalogStickState joyStickPosLeft, HidAnalogStickState joyStickPosRight) override {
+		if (refreshDisplayGuiPending) {
+			refreshDisplayGuiPending = false;
+			tsl::swapTo<DisplayGui>();
+			return true;
+		}
 		if (!isLite) {
 			smInitialize();
 			if (R_SUCCEEDED(apmInitialize())) {
@@ -1087,8 +1115,7 @@ public:
 				apmExit();
 				if (mode != entry_mode) {
 					smExit();
-					tsl::goBack();
-					tsl::changeTo<DisplayGui>();
+					tsl::swapTo<DisplayGui>();
 					return true;
 				}
 			}
@@ -1100,7 +1127,8 @@ public:
 
 class WarningDisplayGui : public tsl::Gui {
 private:
-	uint8_t refreshRate = 0;
+	enum class Choice { None, Decline, Accept };
+	Choice choice = Choice::None;
 	std::string Warning = getStringID(Lang::Id_ThisIsExperimentalFunction);
 public:
     WarningDisplayGui() {}
@@ -1121,7 +1149,7 @@ public:
 		auto *clickableListItem1 = new tsl::elm::ListItem2(getStringID(Lang::Id_Decline));
 		clickableListItem1->setClickListener([this](u64 keys) { 
 			if (keys & HidNpadButton_A) {
-				tsl::goBack();
+				choice = Choice::Decline;
 				return true;
 			}
 			return false;
@@ -1132,8 +1160,7 @@ public:
 		auto *clickableListItem2 = new tsl::elm::ListItem2(getStringID(Lang::Id_Accept));
 		clickableListItem2->setClickListener([this](u64 keys) { 
 			if ((keys & HidNpadButton_A)) {
-				tsl::goBack();
-				tsl::changeTo<DisplayGui>();
+				choice = Choice::Accept;
 				return true;
 			}
 			return false;
@@ -1146,4 +1173,10 @@ public:
         return frame;
     }
 
+	bool handleInput(u64, u64, const HidTouchState&, HidAnalogStickState, HidAnalogStickState) override {
+		if (choice == Choice::None) return false;
+		if (choice == Choice::Accept) tsl::swapTo<DisplayGui>();
+		else tsl::goBack();
+		return true;
+	}
 };

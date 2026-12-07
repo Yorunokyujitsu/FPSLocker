@@ -1,0 +1,117 @@
+name: Build FPSLocker
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: Release type
+        type: choice
+        default: latest
+        options:
+          - latest
+          - prerelease
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+
+    env:
+      DEVKITPRO: /opt/devkitpro
+      DEVKITA64: /opt/devkitpro/devkitA64
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git gh python3 python3-requests ca-certificates \
+            sudo autoconf automake libtool libtool-bin pkg-config \
+            patch build-essential xz-utils tar zip
+
+          dkp-pacman -S --needed --noconfirm \
+            switch-tools switch-curl switch-zlib switch-mbedtls
+
+          printf '%s\n' "$DEVKITA64/bin" "$DEVKITPRO/tools/bin" \
+            "$DEVKITPRO/portlibs/switch/bin" >> "$GITHUB_PATH"
+
+      - name: Update libultrahand
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          git submodule update --init --remote --checkout libs/libultrahand
+          git -C libs/libultrahand submodule update --init --recursive
+          git add libs/libultrahand
+
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Update libultrahand"
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          fi
+
+      - name: Build libcurl
+        run: |
+          cd "$(mktemp -d)"
+
+          python3 - "$GITHUB_WORKSPACE/libs/libultrahand/scripts/build_switch_curl.py" -j "$(nproc)" <<'PY'
+          import importlib.util
+          import sys
+
+          script = sys.argv.pop(1)
+          spec = importlib.util.spec_from_file_location("curl", script)
+          curl = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(curl)
+          original_run = curl.run
+
+          def run(cmd, cwd=None, env=None, check=True, capture=False):
+              if isinstance(cmd, list) and cmd[:4] == ["sudo", "-E", "bash", "-c"]:
+                  cmd = ["sudo", "-E", "/usr/bin/env", "PATH=" + env["PATH"], *cmd[2:]]
+              return original_run(cmd, cwd=cwd, env=env, check=check, capture=capture)
+
+          curl.run = run
+          sys.argv[0] = script
+          curl.main()
+          PY
+
+      - name: Build FPSLocker
+        run: make -j"$(nproc)"
+
+      - name: Package FPSLocker
+        run: |
+          cd out
+          zip -qr ../FPSLocker.zip switch config
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+        run: |
+          version="$(sed -nE 's/^[[:space:]]*APP_VERSION[[:space:]]*:?=[[:space:]]*([^[:space:]#]+).*/\1/p' Makefile)"
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+([-+][A-Za-z0-9.-]+)?$ ]]
+
+          if [[ "$RELEASE_TYPE" == "prerelease" ]]; then
+            flags=(--prerelease --latest=false)
+          else
+            flags=(--prerelease=false --latest)
+          fi
+
+          if gh release view "$version" >/dev/null 2>&1; then
+            gh release upload "$version" FPSLocker.zip --clobber
+            gh release edit "$version" "${flags[@]}"
+          else
+            gh release create "$version" FPSLocker.zip \
+              --target "$(git rev-parse HEAD)" \
+              --title "FPSLocker v${version} (Personal Use)" \
+              --notes "Personal build of FPSLocker v${version}." \
+              "${flags[@]}"
+          fi

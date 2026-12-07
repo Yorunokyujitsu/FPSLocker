@@ -1,55 +1,34 @@
+#pragma once
 #include <tesla.hpp>
 
-namespace tsl {
-    namespace elm {
+namespace tsl::elm {
+    class NoteHeader : public Element {
+    public:
+        NoteHeader(const std::string& title, bool hasSeparator = false, tsl::Color headerBarColor = {0xF, 0xF, 0xF, 0xF}) : m_text(title), m_hasSeparator(hasSeparator), m_headerBarColor(headerBarColor) {
+            m_isItem = false;
+        }
 
-        u32 NoteHeaderDefaultHeight = 40;
+        void draw(gfx::Renderer* renderer) override {
+            renderer->drawRect(getX() - 2, getBottomBound() - 30, 3, 23, m_headerBarColor);
+            renderer->drawString(m_text, false, getX() + 13, getBottomBound() - 12, 15, a(tsl::style::color::ColorText));
+            if (m_hasSeparator)
+                renderer->drawRect(getX(), getBottomBound(), getWidth(), 1, a(tsl::style::color::ColorFrame));
+        }
 
-        class NoteHeader : public Element {
-        public:
-            NoteHeader(const std::string &title, bool hasSeparator = false, tsl::Color headerBarColor = {0xF, 0xF, 0xF, 0xF}) : m_text(title), m_hasSeparator(hasSeparator), m_headerBarColor(headerBarColor) {}
-            virtual ~NoteHeader() {}
+        void layout(u16, u16, u16, u16) override {
+            auto* list = dynamic_cast<List*>(getParent());
+            const bool first = list && list->getIndexInList(this) == 0;
+            setBoundaries(getX(), getY(), getWidth(), first ? 20 : 40);
+        }
 
-            virtual void draw(gfx::Renderer *renderer) override {
-                renderer->drawRect(this->getX() - 2, this->getBottomBound() - 30, 3, 23, this->m_headerBarColor);
-                renderer->drawString(this->m_text.c_str(), false, this->getX() + 13, this->getBottomBound() - 12, 15, a(tsl::style::color::ColorText));
+        bool onClick(u64) override { return false; }
+        Element* requestFocus(Element*, FocusDirection) override { return nullptr; }
+        void setText(const std::string& text) { m_text = text; }
+        const std::string& getText() const { return m_text; }
 
-                if (this->m_hasSeparator)
-                    renderer->drawRect(this->getX(), this->getBottomBound(), this->getWidth(), 1, a(tsl::style::color::ColorFrame));
-            }
-
-            virtual void layout(u16 parentX, u16 parentY, u16 parentWidth, u16 parentHeight) override {
-                // Check if the NoteHeader is part of a list and if it's the first entry in it, half it's height
-                if (List *list = dynamic_cast<List*>(this->getParent()); list != nullptr) {
-                    if (list->getIndexInList(this) == 0) {
-                        this->setBoundaries(this->getX(), this->getY(), this->getWidth(), NoteHeaderDefaultHeight / 2);
-                        return;
-                    }
-                }
-
-                this->setBoundaries(this->getX(), this->getY(), this->getWidth(), NoteHeaderDefaultHeight);
-            }
-
-            virtual bool onClick(u64 keys) {
-                return false;
-            }
-
-            virtual Element* requestFocus(Element *oldFocus, FocusDirection direction) override {
-                return nullptr;
-            }
-
-            inline void setText(const std::string &text) {
-                this->m_text = text;
-            }
-
-            inline const std::string& getText() const {
-                return this->m_text;
-            }
-
-        private:
-            std::string m_text;
-            bool m_hasSeparator;
-            tsl::Color m_headerBarColor;
-        };
-    }
+    private:
+        std::string m_text;
+        bool m_hasSeparator;
+        tsl::Color m_headerBarColor;
+    };
 }

@@ -48,13 +48,12 @@ namespace LOCK {
 	std::unordered_map<uint32_t, CodeArch> declared_codes_arch;
 
 	void freeBuffers() {
-		for (int i = (buffers.size() - 1); i >= 0; i--) {
-			if (buffers[i] -> buffer_ptr) {
-				free(buffers[i] -> buffer_ptr);
-				free(buffers[i]);
-			}
-			buffers.pop_back();
+		for (auto* buffer : buffers) {
+			if (!buffer) continue;
+			free(buffer->buffer_ptr);
+			free(buffer);
 		}
+		decltype(buffers){}.swap(buffers);
 	}
 
 	void freeDeclares() {
@@ -62,7 +61,21 @@ namespace LOCK {
 			if (data.code_buffer) free(data.code_buffer);
 			if (data.adjust_types_buffer) free(data.adjust_types_buffer);
 		}
+		decltype(declared_codes){}.swap(declared_codes);
 	}
+
+	// Declaration and assembly buffers are needed only during createPatch().
+	static void releasePatchScratch() {
+		freeBuffers();
+		freeDeclares();
+		decltype(declared_variables){}.swap(declared_variables);
+		decltype(declared_consts){}.swap(declared_consts);
+		decltype(declared_codes_arch){}.swap(declared_codes_arch);
+	}
+
+	struct PatchScratchGuard {
+		~PatchScratchGuard() { releasePatchScratch(); }
+	};
 
 	const char compare_types[6][3] = {">", ">=", "<", "<=", "==", "!="};
 	uint8_t NOINLINE getCompareType(std::string compare_type) {
@@ -651,6 +664,7 @@ namespace LOCK {
 		if (R_FAILED(rc)) return rc;
 
 		uint8_t* buffer = (uint8_t*)calloc(temp_size, sizeof(uint8_t));
+		if (!buffer) return 0x18;
 		old_temp_size = temp_size;
 		temp_size = 0;
 
@@ -664,6 +678,7 @@ namespace LOCK {
 			return 10;
 		}
 		buffer_data* new_struct = (buffer_data*)calloc(sizeof(buffer_data), 1);
+		if (!new_struct) { free(buffer); return 0x18; }
 		new_struct -> size = temp_size;
 		new_struct -> buffer_ptr = &buffer[0];
 		buffers.push_back(new_struct);
@@ -735,6 +750,11 @@ namespace LOCK {
 		}
 		uint32_t* out_buffer = (uint32_t*)calloc(4, instruction_num);
 		uint8_t* adjust_types_buffer = (uint8_t*)calloc(1, instruction_num);
+		if (!out_buffer || !adjust_types_buffer) {
+			free(out_buffer);
+			free(adjust_types_buffer);
+			return 0x18;
+		}
 		cave_offset = start_cave_offset;
 		size_t itr = 0;
 		for (size_t i = 0; i < num_children; i++) {
@@ -748,7 +768,8 @@ namespace LOCK {
 				else
 					rc = ASM::processArm64(entry["instructions"][i], &instruction, &adjust_type, cave_offset, start_cave_offset, gotos);
 				if (R_FAILED(rc)) {
-					freeDeclares();
+					free(out_buffer);
+					free(adjust_types_buffer);
 					return rc;
 				}
 				adjust_types_buffer[itr] = adjust_type;
@@ -868,10 +889,8 @@ namespace LOCK {
 	}
 
 	Result createPatch(const char* path) {
-		declared_variables.clear();
-		declared_consts.clear();
-		freeDeclares();
-		declared_codes.clear();
+		releasePatchScratch();
+		PatchScratchGuard scratchGuard;
 
 		unsafeCheck = true;
 
@@ -924,10 +943,11 @@ namespace LOCK {
 		uint8_t entries_count = (master_write ? 2 : 1);
 
 		uint32_t base_offset = strlen(lockMagic) + sizeof(flags) + (4 * entries_count);
-		uint32_t* offsets = (uint32_t*)calloc(entries_count, 4);
+		if (buffers.size() != entries_count) return 0x18;
+		uint32_t offsets[2]{};
+		uint8_t IDs[2]{};
 		offsets[0] = base_offset;
 		base_offset += buffers[0] -> size;
-		uint8_t* IDs = (uint8_t*)calloc(entries_count, 1);;
 		for (size_t i = 1; i < buffers.size(); i++) {
 			for (size_t x = 0; x < i; x++) {
 				if (buffers[x] -> size != buffers[i] -> size) {
@@ -952,16 +972,8 @@ namespace LOCK {
 			}
 		}
 
-		if (!buffers.size()) {
-			free(offsets);
-			free(IDs);
-			return 0x18;
-		}
 		FILE* file = fopen(path, "wb");
 		if (!file) {
-			freeBuffers();
-			free(offsets);
-			free(IDs);
 			return 0x202;
 		}
 		fwrite(&lockMagic[0], 4, 1, file);
@@ -974,9 +986,7 @@ namespace LOCK {
 				fwrite(buffers[i] -> buffer_ptr, buffers[i] -> size, 1, file);
 
 		fclose(file);
-		freeBuffers();
-		free(offsets);
-		free(IDs);
+
 		//remove(path);
 		return 0;
 	}

@@ -181,7 +181,6 @@ namespace ENG {
 		"Display settings warning",
 		"Decline",
 		"Accept",
-		"Force English language",
 		"Docked Display Sync",
 		"Handheld only",
 		"60 Hz in HOME Menu"
